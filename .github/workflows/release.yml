@@ -37,10 +37,14 @@ jobs:
         run: ./image/scripts/check-release.sh "$(ls image/out/remotedisplay-*-release.img | head -1)"
 
       - name: Checksums
-        working-directory: image/out
+        # image/out belongs to root (the build runs in Docker as root): work on copies in a
+        # directory this user owns, which is also what gets published.
         run: |
-          ls -l
+          mkdir release-files
+          cp image/out/remotedisplay-*-release.img.zst image/out/remotedisplay-*-release.manifest.json release-files/
+          cd release-files
           sha256sum remotedisplay-*-release.img.zst remotedisplay-*-release.manifest.json > SHA256SUMS
+          ls -l
           cat SHA256SUMS
 
       - name: Publish the release
@@ -60,6 +64,4 @@ jobs:
           Tested on one machine, a 2017 21.5" 4K iMac (iMac18,2). Other models are untested.
           NOTES
           gh release create "$TAG" "${flags[@]}" --verify-tag --title "$TAG" --notes-file notes.md --generate-notes \
-            image/out/remotedisplay-*-release.img.zst \
-            image/out/remotedisplay-*-release.manifest.json \
-            image/out/SHA256SUMS
+            release-files/*
