@@ -60,7 +60,7 @@ struct ContentView: View {
                 Slider(value: $manager.brightnessLevel, in: 0...100)
                     .controlSize(.small)
                     .disabled(!manager.startedScreenCopy)
-                    .onChange(of: manager.brightnessLevel) { newValue in
+                    .onChange(of: manager.brightnessLevel) { oldvalue,newValue in
                         manager.sendBrightnessUpdate(newValue)
                     }
             }

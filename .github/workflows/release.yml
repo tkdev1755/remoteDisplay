@@ -1,0 +1,65 @@
+name: release
+
+# Publishes the receiver image when a version tag is pushed (git tag v0.1.0 && git push --tags).
+# Builds the release profile from that exact commit, checks its contents (nothing from the dev
+# profile, appliance config present), then attaches the compressed image, its manifest and a
+# SHA256SUMS file to a GitHub Release. A tag containing "-" (v0.1.0-rc1) is a pre-release.
+# The release profile cannot be booted in QEMU (no console): hardware validation stays manual and
+# must be done on the iMac BEFORE tagging.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write   # create the release and upload its files
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # VERSION comes from `git describe`: it must see the tag
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: "3.12.2"
+
+      - name: Build the release image
+        env:
+          PROFILE: release
+        run: ./image/scripts/build.sh
+
+      - name: Check the image contents
+        run: ./image/scripts/check-release.sh "$(ls image/out/remotedisplay-*-release.img | head -1)"
+
+      - name: Checksums
+        working-directory: image/out
+        run: |
+          ls -l
+          sha256sum remotedisplay-*-release.img.zst remotedisplay-*-release.manifest.json > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease);; esac
+          cat > notes.md <<NOTES
+          Receiver image for an Intel iMac (release profile): boots from a USB stick, no SSH, no console.
+
+          - \`remotedisplay-*-release.img.zst\`: the image (zstd). Decompress, then write it to the whole stick.
+          - \`*.manifest.json\`: sizes and the SHA-256 of the decompressed image (\`image_sha256\`).
+          - \`SHA256SUMS\`: checksums of the files above. Verify before writing anything to a disk.
+
+          Tested on one machine, a 2017 21.5" 4K iMac (iMac18,2). Other models are untested.
+          NOTES
+          gh release create "$TAG" "${flags[@]}" --verify-tag --title "$TAG" --notes-file notes.md --generate-notes \
+            image/out/remotedisplay-*-release.img.zst \
+            image/out/remotedisplay-*-release.manifest.json \
+            image/out/SHA256SUMS

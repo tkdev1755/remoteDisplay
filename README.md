@@ -1,6 +1,6 @@
 # remoteDisplay
 
-**Turn a Retina iMac into a real external display for your Mac — over a single Thunderbolt cable, entirely in software, with no hardware modification.**
+**Turn a Retina iMac into a real external display for your Mac, over a single Thunderbolt cable, entirely in software, with no hardware modification.**
 
 4K at 60 frames per second, uncompressed, about 20–30 ms behind the Mac's own screen. Plug the cable in and the iMac becomes a screen. Put the Mac to sleep and the iMac's panel actually turns off. Move the brightness slider and it follows. It is my only display, every day.
 
@@ -52,7 +52,7 @@ flowchart LR
 
 **On the Mac**, a small menubar app watches the network path for the Thunderbolt bridge interface. When it comes up, the app enables a virtual display (via [BetterDisplay](https://github.com/waydabber/BetterDisplay)) and launches the sender. The sender captures that display with **ScreenCaptureKit**, cuts each frame into chunks and sends them over UDP. The app also listens for system sleep and wake, offers a brightness slider, and forwards both to the iMac as commands.
 
-**On the iMac**, there is no desktop at all. A headless Dart daemon, started by systemd, supervises the C++ receiver: it restarts it if it crashes, and turns the panel on and off on command. The receiver draws directly to the screen through **KMS/DRM** — no X11, no Wayland in the way.
+**On the iMac**, there is no desktop at all. A headless Dart daemon, started by systemd, supervises the C++ receiver: it restarts it if it crashes, and turns the panel on and off on command. The receiver draws directly to the screen through **KMS/DRM**, no X11, no Wayland in the way.
 
 ## Design decisions
 
@@ -60,7 +60,7 @@ flowchart LR
 
 I tried two ways around raw frames. **LZ4 compression**, first a standard implementation, then Apple's own: both went out the same day. **NDI**, as the transport: dropped as well. Both gave the same result — latency I could see on every keystroke, for bandwidth I didn't need. Every existing tool I had rejected shared that same trade-off. So the pipeline sends raw frames and spends its effort elsewhere.
 
-### 2. Chonky datagrams (Jumbo MTU)
+### 2. Fat datagrams (Jumbo MTU)
 
 A 4096 × 2304 NV12 frame is about 13.5 MiB. It is cut into chunks of 65,000 bytes (~218 per frame), each carried in one UDP datagram behind a small custom header (`frameId`, `chunkId`, `totalChunks`, dimensions, size, format).
 
@@ -150,6 +150,7 @@ Both Linux components can be built on a development machine and deployed as preb
 | [`remoteDisplaySenderHelper/`](remoteDisplaySenderHelper) | macOS side: Xcode project with the menubar helper (Swift) and the capture/sender program (`senderCode/sender.mm`, ScreenCaptureKit + UDP) |
 | [`receiver_code/`](receiver_code) | Linux side: the C++/SDL2 receiver, KMS/DRM, network + display threads |
 | [`receiver_helper/`](receiver_helper) | `rd_helper`, the headless Dart daemon supervising the receiver and driving the panel, with its systemd unit |
+| [`image/`](image) | Reproducible debian 13 Image to drive the screen, this enable reproducible builds that have the good dependencies and in the future, one-click installer through usb drive flashing |
 
 ## License
 
