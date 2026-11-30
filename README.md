@@ -122,24 +122,35 @@ With `--debug`, the receiver prints a per-second breakdown of where the time goe
 - ✅ Daily driver on my end
 - ✅ 4K at 60 fps, uncompressed, over Thunderbolt 3, 20–30 ms behind the Mac's own display.
 - ✅ Automatic connect/disconnect, sleep/wake, brightness.
-- 🚧 No one-command installer yet — setup is manual (see below).
-- 🚧 Tested only with Thunderbolt 3, on a 2017 21.5" iMac.
+- ✅ A ready-made, reproducible receiver system image (Debian 13, boots from a USB stick in about 30 s with nothing to type), published as a [GitHub Release](https://github.com/tkdev1755/remoteDisplay/releases) and built by CI. See [`image/README.md`](image/README.md).
+- 🚧 No one-click installer on the Mac yet: you download and flash the image by hand, and build the menubar app in Xcode (see below).
+- 🚧 Tested only with Thunderbolt 3, on a 2017 21.5" iMac (`iMac18,2`). Other iMac models and the 5K path are untested.
 - 🚧 Requires BetterDisplay on the Mac to create the virtual display.
 - 🔬 Exploring an RDMA transport to reach the bandwidth a 5K panel needs (~10.6 Gbit/s at 60 fps) and reduce memory copies.
 
 ## Requirements
 
 - **Sender:** a Mac with Thunderbolt 3 or later, macOS 12.3+, [BetterDisplay](https://github.com/waydabber/BetterDisplay) with a virtual screen configured.
-- **Receiver:** an Intel iMac with Thunderbolt 3, running a minimal Debian-based install without a desktop environment (Thunderbolt 2 iMacs are untested).
+- **Receiver:** an Intel iMac with Thunderbolt 3 and a USB stick (at least 1 GB) for the system image, or a minimal Debian-based install without a desktop environment if you set it up yourself (Thunderbolt 2 iMacs are untested).
 - A Thunderbolt 3/4/5 cable.
 
 ## Installation
 
-There is no packaged release yet: each component is built and set up by hand. Follow, in order:
+### Recommended: the system image
+
+1. Download the latest `.img.zst`, its manifest and `SHA256SUMS` from the [Releases](https://github.com/tkdev1755/remoteDisplay/releases) page, check them, decompress the image and write it to a USB stick. The exact commands are in [`image/README.md`](image/README.md#using-a-release-image).
+2. Boot the iMac from the stick (hold Option at power-on, or set it as the startup disk). It starts the receiver and its daemon by itself; there is nothing to type.
+3. Open [`remoteDisplaySenderHelper/`](remoteDisplaySenderHelper) in Xcode on the Mac, build and run the menubar app, then enter the ID of the virtual display created by BetterDisplay.
+
+The image has only been tested on a 2017 21.5" iMac so far, and the Mac side still has to be built by hand.
+
+### Manual setup
+
+If you would rather use your own Linux install, build and set up each component by hand, in order:
 
 1. [`receiver_code/README.md`](receiver_code/README.md) — build the receiver.
 2. [`receiver_helper/README.md`](receiver_helper/README.md) — install the daemon and its systemd unit on the iMac.
-3. Open [`remoteDisplaySenderHelper/`](remoteDisplaySenderHelper) in Xcode, build and run the menubar app, then enter the ID of the virtual display created by BetterDisplay.
+3. The menubar app, as above.
 
 Both Linux components can be built on a development machine and deployed as prebuilt binaries: the iMac needs no compiler or SDK.
 
@@ -150,7 +161,7 @@ Both Linux components can be built on a development machine and deployed as preb
 | [`remoteDisplaySenderHelper/`](remoteDisplaySenderHelper) | macOS side: Xcode project with the menubar helper (Swift) and the capture/sender program (`senderCode/sender.mm`, ScreenCaptureKit + UDP) |
 | [`receiver_code/`](receiver_code) | Linux side: the C++/SDL2 receiver, KMS/DRM, network + display threads |
 | [`receiver_helper/`](receiver_helper) | `rd_helper`, the headless Dart daemon supervising the receiver and driving the panel, with its systemd unit |
-| [`image/`](image) | Reproducible debian 13 Image to drive the screen, this enable reproducible builds that have the good dependencies and in the future, one-click installer through usb drive flashing |
+| [`image/`](image) | Reproducible Debian 13 system image for the iMac (USB stick, boots straight into the receiver), built by CI and published as releases. A one-click flashing assistant for the Mac is planned |
 
 ## License
 

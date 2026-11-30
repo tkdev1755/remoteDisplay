@@ -10,7 +10,9 @@ remoteDisplay receiver. **Work in progress.**
   measured receiver-side).
 - The `release` profile boots and streams on the same machine in about 30 s, with nothing to
   type (the build with the systemd first-boot wizard disabled included). Booting from the
-  stick as the default boot device was checked too.
+  stick as the default boot device was checked too. This was done with the image published
+  by CI as a GitHub Release (`v0.1.0-rc2`, the same commit as `v0.1.0`), downloaded and
+  decompressed as described under "Using a release image", not only with a local build.
 - Other models (2015-2019, 27") and the 5K path are untested. CI only checks that the
   image boots in QEMU (and the model-dependent panel parameter), not the GPU or Thunderbolt.
 
@@ -84,6 +86,24 @@ command line and panel parameter), and publishes a GitHub Release with the compr
 its manifest (`image_sha256` is the checksum of the decompressed image) and `SHA256SUMS`.
 A tag with a `-` (for example `v0.1.0-rc1`) is marked as a pre-release.
 `scripts/check-release.sh <image>` runs the same check locally.
+
+## Using a release image
+
+Download the `.img.zst`, the manifest and `SHA256SUMS` from the
+[Releases](https://github.com/tkdev1755/remoteDisplay/releases) page, then on a Mac
+(`zstd` comes from `brew install zstd`):
+
+```bash
+shasum -a 256 -c SHA256SUMS                     # both files must say OK
+zstd -d remotedisplay-<version>-release.img.zst # keeps the .zst, writes the .img
+shasum -a 256 remotedisplay-<version>-release.img
+grep image_sha256 remotedisplay-<version>-release.manifest.json   # must match the line above
+```
+
+Then write the `.img` to a USB stick (`diskutil list external physical` to find it,
+`diskutil unmountDisk /dev/diskN`, `sudo dd if=<image> of=/dev/rdiskN bs=4m`, eject).
+Double-check the disk number: `dd` overwrites whatever it is pointed at. Hold Option at
+power-on to pick the stick, or set it as the startup disk.
 
 ## Testing
 
