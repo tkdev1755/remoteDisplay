@@ -24,7 +24,9 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -305,6 +307,99 @@ static void networkThread(FrameMailbox& mailbox, Stats& stats,
     close(sock);
 }
 
+// SIGTERM / SIGINT (rd-helper arrête le récepteur par SIGTERM) : sortie propre. Le chemin SDL le
+// faisait déjà via SDL_QUIT ; sans SDL (sortie tuilée) il faut le faire soi-même.
+static std::atomic<bool> g_stop{false};
+static void onSignal(int) { g_stop.store(true); }
+
+// ---------------------------------------------------------------------------
+// --pattern N : mire NV12 pendant N secondes, sans réseau. Teste la sortie d'affichage seule :
+// couleurs (barres Rec.709 100 %), rampe de gris, et une barre blanche qui défile (elle traverse
+// la jonction des tuiles). Affiche les temps de rendu / vblank.
+// ---------------------------------------------------------------------------
+static int runPattern(DisplayOutput& out, int seconds) {
+    int W = 0, H = 0;
+    out.panelSize(W, H);
+    out.setStreamSize(W, H);
+    const size_t ySize = (size_t)W * H;
+    std::vector<uint8_t> bg(ySize * 3 / 2), frame;
+
+    // 8 barres (blanc, jaune, cyan, vert, magenta, rouge, bleu, noir) sur les 3/4 hauts.
+    static const float rgb[8][3] = {{1, 1, 1}, {1, 1, 0}, {0, 1, 1}, {0, 1, 0},
+                                    {1, 0, 1}, {1, 0, 0}, {0, 0, 1}, {0, 0, 0}};
+    uint8_t* Y = bg.data();
+    uint8_t* UV = bg.data() + ySize;
+    auto clamp8 = [](float v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f); };
+    const int barsH = (H * 3 / 4) & ~1;
+    for (int x = 0; x < W; ++x) {
+        const float* c = rgb[x * 8 / W];
+        const float yn = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+        const uint8_t y8 = clamp8(16 + 219 * yn);
+        const uint8_t u8 = clamp8(128 + 224 * (c[2] - yn) / 1.8556f);
+        const uint8_t v8 = clamp8(128 + 224 * (c[0] - yn) / 1.5748f);
+        for (int y = 0; y < H; ++y) {
+            if (y < barsH) {
+                Y[(size_t)y * W + x] = y8;
+                if ((y & 1) == 0 && (x & 1) == 0) {
+                    UV[(size_t)(y / 2) * W + x] = u8;
+                    UV[(size_t)(y / 2) * W + x + 1] = v8;
+                }
+            } else {  // rampe de gris, chroma neutre
+                Y[(size_t)y * W + x] = clamp8(16 + 219.0f * x / (W - 1));
+                if ((y & 1) == 0 && (x & 1) == 0) {
+                    UV[(size_t)(y / 2) * W + x] = 128;
+                    UV[(size_t)(y / 2) * W + x + 1] = 128;
+                }
+            }
+        }
+    }
+    frame = bg;
+
+    const int barW = 48;  // pair : la chroma NV12 est sous-échantillonnée 2x2
+    int barX = -1;        // position actuelle de la barre blanche dans `frame`
+    const int64_t tStart = nowNs();
+    const int64_t tEnd = tStart + (int64_t)seconds * 1000000000LL;
+    int64_t tSecond = nowNs(), sumRender = 0, sumPresent = 0;
+    long frames = 0, inSecond = 0;
+    int x = 0;
+    while (nowNs() < tEnd && !g_stop.load()) {
+        x = (x + 16) % (W - barW);
+        x &= ~1;
+        for (int y = 0; y < H; ++y) {              // efface l'ancienne barre, dessine la nouvelle
+            uint8_t* row = frame.data() + (size_t)y * W;
+            if (barX >= 0) memcpy(row + barX, bg.data() + (size_t)y * W + barX, barW);
+            memset(row + x, 235, barW);
+        }
+        for (int y = 0; y < H / 2; ++y) {
+            uint8_t* row = frame.data() + ySize + (size_t)y * W;
+            if (barX >= 0) memcpy(row + barX, bg.data() + ySize + (size_t)y * W + barX, barW);
+            for (int i = 0; i < barW; ++i) row[x + i] = 128;
+        }
+        barX = x;
+
+        const int64_t t0 = nowNs();
+        if (!out.render(frame.data(), W, H)) { fprintf(stderr, "render() n'a rien dessiné\n"); return 1; }
+        const int64_t t1 = nowNs();
+        out.present();  // bloque sur le vblank
+        const int64_t t2 = nowNs();
+        sumRender += t1 - t0;
+        sumPresent += t2 - t1;
+        ++frames;
+        ++inSecond;
+        if (t2 - tSecond >= 1000000000LL) {
+            DEBUG_COUT << "[pattern] " << inSecond << " img/s\n";
+            tSecond = t2;
+            inSecond = 0;
+        }
+    }
+    if (frames > 0)
+        std::cout << "[pattern] " << frames << " images en " << (nowNs() - tStart) / 1e9
+                  << " s | rendu moy "
+                  << sumRender / 1e6 / frames << " ms | attente vblank moy "
+                  << sumPresent / 1e6 / frames << " ms" << std::endl;
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // MAIN = THREAD AFFICHAGE
 // ---------------------------------------------------------------------------
@@ -312,6 +407,10 @@ int main(int argc, char* argv[]) {
     int forcedW = 0, forcedH = 0;
     bool lateLatch = true;       // --no-latelatch pour désactiver
     bool doubleBuffer = true;    // --triple-buffer pour revenir au défaut SDL
+    int patternSeconds = 0;      // --pattern N : mire de test pendant N s, sans réseau
+    bool blankMode = false;      // --blank : éteint la dalle tuilée et attend SIGTERM (veille)
+    // --output sdl|tiled|auto (ou RD_OUTPUT) : auto = tuilée si la dalle est tuilée, SDL sinon.
+    OutputKind outputKind = parseOutputKind(getenv("RD_OUTPUT"));
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--debug") == 0)
             isDebugMode = true;
@@ -323,14 +422,34 @@ int main(int argc, char* argv[]) {
             lateLatch = false;
         else if (strcmp(argv[i], "--triple-buffer") == 0)
             doubleBuffer = false;
+        else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)
+            outputKind = parseOutputKind(argv[++i]);
+        else if (strcmp(argv[i], "--pattern") == 0 && i + 1 < argc)
+            patternSeconds = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--blank") == 0)
+            blankMode = true;
     }
     const bool followStream = (forcedW <= 0 || forcedH <= 0);
 
     std::ios_base::sync_with_stdio(false);
 
-    // L'affichage (SDL aujourd'hui) vit derrière DisplayOutput : voir display_output.h.
-    auto out = createDisplayOutput();
-    if (!out->open(forcedW, forcedH, followStream, doubleBuffer)) return 1;
+    // --blank : veille. Pas de réseau, pas de rendu : on éteint la dalle tuilée en gardant le DRM
+    // master jusqu'à SIGTERM (voir blankTiledPanel). Code 2 = pas possible -> le helper retombe
+    // sur fbN/blank.
+    if (blankMode) {
+        signal(SIGTERM, onSignal);
+        signal(SIGINT, onSignal);
+        return blankTiledPanel(g_stop);
+    }
+
+    // L'affichage vit derrière DisplayOutput (SDL, ou KMS tuilé pour les dalles tuilées) : voir
+    // display_output.h. Ici on ne sait pas lequel on a.
+    auto out = openDisplayOutput(outputKind, forcedW, forcedH, followStream, doubleBuffer);
+    if (!out) return 1;
+    // Après l'ouverture : SDL_Init a posé son propre gestionnaire, on reprend la main.
+    signal(SIGTERM, onSignal);
+    signal(SIGINT, onSignal);
+    if (patternSeconds > 0) return runPattern(*out, patternSeconds);
 
     int texW = 0, texH = 0;
 
@@ -393,7 +512,7 @@ int main(int argc, char* argv[]) {
                << " | double buffer: " << (doubleBuffer ? "ON" : "OFF") << "\n";
 
     while (running) {
-        if (!out->pollEvents()) running = false;
+        if (!out->pollEvents() || g_stop.load()) running = false;
 
         // --- late-latch : on dort jusqu'à (prochain vblank - budget) ---
         // Projection du vblank à partir du dernier retour de Present, puis

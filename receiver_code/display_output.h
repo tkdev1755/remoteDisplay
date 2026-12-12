@@ -7,6 +7,7 @@
 // dépend :
 //   - render() dessine la frame mais NE BLOQUE PAS sur le vblank ;
 //   - present() bloque jusqu'au vblank (flip) quand la sortie est synchronisée.
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -21,6 +22,9 @@ public:
 
     // Fréquence du mode courant en Hz (0 si inconnue).
     virtual double refreshHz() const = 0;
+
+    // Définition de la dalle (en pixels, toutes tuiles comprises).
+    virtual void panelSize(int& w, int& h) const = 0;
 
     // La résolution du flux change (ou première frame). Retourne true si le MODE de la dalle a
     // changé : la phase vblank est alors cassée et le pacing doit repartir de zéro.
@@ -40,4 +44,26 @@ public:
     virtual void idle() = 0;
 };
 
-std::unique_ptr<DisplayOutput> createDisplayOutput();
+// Quelle sortie utiliser. Auto : tuilée si le noyau expose une dalle tuilée (iMac 5K / 4K avec un
+// amdgpu patché), SDL sinon. Les deux autres forcent le choix (diagnostic).
+enum class OutputKind { Auto, Sdl, Tiled };
+
+// "sdl" | "tiled" | "auto" (autre chose -> Auto).
+OutputKind parseOutputKind(const char* name);
+
+// Crée ET ouvre la sortie voulue. En mode Auto, si la sortie tuilée est détectée mais n'arrive pas
+// à démarrer, on se replie sur SDL. nullptr si rien ne démarre.
+std::unique_ptr<DisplayOutput> openDisplayOutput(OutputKind kind, int forcedW, int forcedH,
+                                                 bool followStream, bool doubleBuffer);
+
+// Une implémentation par fichier.
+std::unique_ptr<DisplayOutput> createSdlOutput();         // display_sdl.cpp
+std::unique_ptr<DisplayOutput> createTiledKmsOutput();    // display_tiled_kms.cpp
+bool tiledDisplayAvailable();                              // display_tiled_kms.cpp
+
+// Veille d'une dalle tuilée. Éteint les deux tuiles (DPMS off) en GARDANT le DRM master, puis
+// attend que `stop` passe à vrai. Tant qu'un programme tient le master, le gestionnaire hotplug
+// de la console du noyau ne peut pas re-commiter : la dalle ne se rallume pas quand la seconde
+// tuile se ré-annonce après l'extinction. Retourne 0 après une veille menée à terme, 2 s'il n'y a
+// pas de dalle tuilée ou si l'extinction échoue (l'appelant retombe alors sur fbN/blank).
+int blankTiledPanel(const std::atomic<bool>& stop);       // display_tiled_kms.cpp

@@ -79,6 +79,7 @@ public:
     }
 
     double refreshHz() const override { return refreshHz_; }
+    void panelSize(int& w, int& h) const override { w = panelW_; h = panelH_; }
 
     bool setStreamSize(int w, int h) override {
         bool modeChanged = false;
@@ -169,6 +170,6 @@ private:
 
 }  // namespace
 
-std::unique_ptr<DisplayOutput> createDisplayOutput() {
+std::unique_ptr<DisplayOutput> createSdlOutput() {
     return std::make_unique<SdlOutput>();
 }

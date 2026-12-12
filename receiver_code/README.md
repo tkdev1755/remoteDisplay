@@ -83,11 +83,29 @@ supervises it — start, stop, sleep/wake, automatic restart.
 
 ## Display output
 
-`receiver.cpp` does not talk to SDL: it drives a `DisplayOutput` (`display_output.h`).
-`display_sdl.cpp` is the only implementation today, the SDL2 code that used to live in `main()`,
-moved as is. The contract the late-latch pacing relies on: `render()` draws without waiting,
-`present()` blocks until the vblank.
+`receiver.cpp` does not talk to SDL: it drives a `DisplayOutput` (`display_output.h`). The contract
+the late-latch pacing relies on: `render()` draws without waiting, `present()` blocks until the
+vblank. Two implementations, chosen by `openDisplayOutput()`:
 
-This is the seam for a tile-aware output (27" 5K iMacs expose two 2560x2880 tiles on a patched
-kernel, see `../image/kernel-patches/`): `createDisplayOutput()` is where the choice between
-outputs would be made, without touching `receiver.cpp`.
+- `display_sdl.cpp`: the SDL2 code that used to live in `main()`, moved as is. Used for every
+  panel that is not tiled (21.5" 4K iMacs on the stock kernel).
+- `display_tiled_kms.cpp`: direct KMS for **tiled** panels (27" 5K iMacs, 21.5" 4K ones, with the
+  patched `amdgpu`, see `../image/kernel-patches/`). One CRTC per tile fed by one framebuffer, one
+  atomic commit per frame; NV12 converted by the GPU (GLES 3 on GBM/EGL, same Rec.709 matrix as
+  SDL). In `auto` mode it is picked when the kernel exposes a tiled group, and the receiver falls
+  back to SDL if it cannot start.
+
+Options: `--output sdl|tiled|auto` (or `RD_OUTPUT`), `--pattern N` (test pattern for N seconds, no
+network: colour bars, grey ramp and a bar crossing the tile seam; works with both outputs).
+
+`--blank` (tiled panels only) powers both tiles down and keeps the DRM master until SIGTERM; exit
+code 2 if there is no tiled panel or the power-down fails. `rd_helper` uses it for sleep: after the
+panel is turned off, the second tile re-announces itself (hotplug) and the kernel console then
+re-enables the panel, unless a program holds the DRM master. Measured on the 27": panel stayed
+off (`dpms=Off`) for 15 s, and the kernel's fbdev hotplug handler committed nothing.
+
+Measured once on the 27" (iMac18,3, kernel 7.3.4 + patched `amdgpu`), 5120x2880 NV12 stream at
+60 Hz from the Mac: 10.6 Gbit/s on the link, 0 lost packets, 54.8 frames displayed per second on
+average (the dips follow the frames produced by the sender), `--debug` latency 24 ms on average
+(network 9.8, mailbox 5.4, render 5.1, vblank wait 3.8). Mac conditions (power, Debug build) were
+not controlled.
