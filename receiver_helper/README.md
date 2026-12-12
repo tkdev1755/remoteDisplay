@@ -11,8 +11,8 @@ GTK/Flutter dependency — a Dart CLI compiled to a single native binary).
 |---|---|
 | Starts / stops / suspends / resumes the `receiver_app` process | ✅ + automatic restart on crash |
 | Listens on UDP `:5002`: `SLP_DETECTED`, `CONN_OK`, `BRIGHTNESS:<n>` | ✅ |
-| Panel off | stops the receiver + `echo 4 > fbN/blank` (real DPMS off) |
-| Panel on | `echo 0 > fbN/blank` + restarts the receiver + reapplies brightness |
+| Panel off | stops the receiver, then `receiver_app --blank` powers the tiled panel down and keeps the DRM master (otherwise the kernel console lights it up again when the second tile re-announces itself); falls back to `echo 4 > fbN/blank` (real DPMS off) on non-tiled panels |
+| Panel on | stops `--blank`, `echo 0 > fbN/blank` + restarts the receiver + reapplies brightness |
 | Brightness | `brightnessctl`, falling back to `/sys/class/backlight` |
 | Visual overlay (status / brightness bar) | ❌ *(not done — would require rendering inside the SDL receiver)* |
 

@@ -105,6 +105,7 @@ Future<void> main(List<String> argv) async {
     stdout.writeln('\n⏹  Signal $s — arrêt du helper…');
     udp.stop();
     await receiver.stop();
+    await receiver.stopBlank();
     exit(0);
   }
 

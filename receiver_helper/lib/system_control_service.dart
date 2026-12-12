@@ -35,7 +35,21 @@ class SystemControlService {
     // Arrêt du receiver -> DRM master libéré -> amdgpudrmfb reprend la main,
     // ce qui rend fbX/blank effectif juste après.
     await receiver.stop();
-    await _fbBlank(true); // DPMS off réel (drm_fb_helper)
+    // Un CONN_OK peut arriver pendant l'arrêt du receiver (le Mac l'envoie parfois juste après
+    // SLP_DETECTED) : le réveil a déjà relancé le receiver, il ne faut surtout pas éteindre.
+    if (!_sleeping) return;
+    // Dalle tuilée : un processus tient les tuiles éteintes en gardant le DRM master, sinon la
+    // console du noyau les rallume dès que la seconde tuile se ré-annonce (hotplug). Repli sur
+    // fbN/blank pour toute autre dalle (ex. 21,5") ou si ce mode n'est pas disponible.
+    final blanked = await receiver.startBlank();
+    if (!_sleeping) {
+      // Réveil pendant le démarrage de --blank : on le libère pour rendre le DRM master.
+      await receiver.stopBlank();
+      return;
+    }
+    if (!blanked) {
+      await _fbBlank(true); // DPMS off réel (drm_fb_helper)
+    }
   }
 
   Future<void> wakeScreen() async {
@@ -46,6 +60,7 @@ class SystemControlService {
     }
     _sleeping = false;
     stdout.writeln("☀️ Rallumage de l'écran");
+    await receiver.stopBlank();
     await _fbBlank(false);
     await receiver.start(); // reprend le DRM master + refait le modeset
     // Un cycle DPMS off/on peut réinitialiser le niveau : on réapplique.
