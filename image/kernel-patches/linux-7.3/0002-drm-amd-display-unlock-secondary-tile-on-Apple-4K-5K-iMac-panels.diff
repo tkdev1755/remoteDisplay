@@ -1,0 +1,145 @@
+Author:  Richard Lane <richardlanedev@gmail.com>
+Subject: [PATCH v5 2/3] drm/amd/display: unlock secondary tile on Apple 4K/5K iMac panels
+Source:  https://lore.kernel.org/amd-gfx/e6531502-2a60-48bb-b15c-a442b083fa62@gmail.com/
+Status:  "Acked and applied" by Alex Deucher on 2026-11-30 (his tree, not mainline yet).
+License: GPL-2.0 (Linux kernel).
+Adapted for linux 7.3.x: only the context of two hunks differs from the original (the
+amdgpu_dm.c hunk and the apply_edid_quirks hunk in amdgpu_dm_helpers.c). The added lines are
+identical to the original v5 patch. NOT compiled, NOT tested on hardware.
+
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+@@ -1564,7 +1564,24 @@
+ 
+ 	dm->cached_state = NULL;
+ }
++
++static void amdgpu_dm_apple_imac_unlatch(struct dc *dc)
++{
++	const u8 zeros[3] = { 0 };
+ 
++	for (int i = 0; i < dc->link_count; i++) {
++		struct dc_link *link = dc->links[i];
++
++		if (link->apple_imac_peer) {
++			core_link_write_dpcd(link, DP_SOURCE_TABLE_REVISION, zeros, 3);
++			core_link_write_dpcd(link, DP_EDP_CONFIGURATION_SET, zeros, 1);
++			core_link_write_dpcd(link, 0x4F1, zeros, 1);
++			core_link_write_dpcd(link->apple_imac_peer, 0x4F1, zeros, 1);
++			break;
++		}
++	}
++}
++
+ static int dm_suspend(struct amdgpu_ip_block *ip_block)
+ {
+ 	struct amdgpu_device *adev = ip_block->adev;
+@@ -1631,6 +1648,8 @@
+ 		amdgpu_dm_ism_force_full_power(dm);
+ 
+ 	amdgpu_dm_hpd_rx_irq_work_suspend(dm);
++
++	amdgpu_dm_apple_imac_unlatch(dm->dc);
+ 
+ 	dc_set_power_state(dm->dc, DC_ACPI_CM_POWER_STATE_D3);
+ 
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_helpers.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_helpers.c
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_helpers.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_helpers.c
+@@ -29,6 +29,7 @@
+ #include <linux/string.h>
+ #include <linux/acpi.h>
+ #include <linux/i2c.h>
++#include <linux/dmi.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_probe_helper.h>
+@@ -147,6 +148,31 @@
+ 		drm_dbg_driver(dev, "Hiding secondary tile on panel id %X\n", panel_id);
+ 		edid_caps->panel_patch.disable_second_tile = true;
+ 		break;
++	/*
++	 * Workaround for Apple 21.5" 4K and 27" 5K iMac 2x1 tiled panels
++	 * (eDP root + secondary DP). Point secondary->apple_imac_peer to root
++	 * so detection/suspend can latch/unlatch the TCON via DPCD; match both
++	 * single/tiled IDs and gate on eDP so only root sets the peer.
++	 * IDs (Single/Tiled): iMac15,1 (AE01/02), iMac17,1 (AE05/06),
++	 * iMac18,3 (AE11/12), iMac18,2/19,2 (AE19/1A), iMac19,1 (AE25/26);
++	 * TODO (DCE >= 12): iMac19,1/19,2 Vega, iMacPro1,1 (AE1D/1E),
++	 * iMac20,x (AE31/32, AE35/36).
++	 */
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE01):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE02):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE05):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE06):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE11):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE12):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE19):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE1A):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE25):
++	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE26):
++		if (link->connector_signal == SIGNAL_TYPE_EDP &&
++		    link->ctx->dce_version < DCE_VERSION_12_0 &&
++		    (link->link_index ^ 1) < link->dc->link_count)
++			link->dc->links[link->link_index ^ 1]->apple_imac_peer = link;
++		break;
+ 	default:
+ 		return;
+ 	}
+@@ -1262,6 +1288,15 @@
+ 	if (link->dc->hwss.prepare_ddc)
+ 		link->dc->hwss.prepare_ddc(link);
+ 
++	if (link->connector_signal == SIGNAL_TYPE_EDP &&
++	    link->ctx->dce_version < DCE_VERSION_12_0 &&
++	    dmi_match(DMI_SYS_VENDOR, "Apple Inc.")) {
++		const char *product = dmi_get_system_info(DMI_PRODUCT_NAME);
++
++		if (product && str_has_prefix(product, "iMac"))
++			dm_helpers_dp_write_dpcd(ctx, link, 0x4F1, &(const uint8_t){1}, 1);
++	}
++
+ 	dm_helpers_wait_for_edid_ready(link, ddc);
+ 
+ 	/* some dongles read edid incorrectly the first time,
+diff --git a/drivers/gpu/drm/amd/display/dc/dc.h b/drivers/gpu/drm/amd/display/dc/dc.h
+--- a/drivers/gpu/drm/amd/display/dc/dc.h
++++ b/drivers/gpu/drm/amd/display/dc/dc.h
+@@ -1991,6 +1991,7 @@
+ 	bool skip_implict_edp_power_control;
+ 	bool forced_psr_active;
+ 	enum backlight_control_type backlight_control_type;
++	struct dc_link *apple_imac_peer;
+ };
+ 
+ struct dc {
+diff --git a/drivers/gpu/drm/amd/display/dc/link/link_detection.c b/drivers/gpu/drm/amd/display/dc/link/link_detection.c
+--- a/drivers/gpu/drm/amd/display/dc/link/link_detection.c
++++ b/drivers/gpu/drm/amd/display/dc/link/link_detection.c
+@@ -1621,6 +1621,11 @@
+ 		}
+ 	}
+ 
++	if (*type == dc_connection_none && link->apple_imac_peer) {
++		core_link_write_dpcd(link->apple_imac_peer, 0x4F1, &(const uint8_t){1}, 1);
++		*type = dc_connection_single;
++	}
++
+ 	return true;
+ }
+ 
+diff --git a/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c b/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
+--- a/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
++++ b/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
+@@ -1495,6 +1495,10 @@
+ 				link->dc->vendor_signature.data.raw,
+ 				sizeof(link->dc->vendor_signature.data.raw));
+ 	}
++
++	if (link->apple_imac_peer)
++		core_link_write_dpcd(link, DP_SOURCE_TABLE_REVISION,
++				     (const uint8_t[]){0x04, 0x1d, 0x03}, 3);
+ }
+ 
+ void dpcd_write_cable_id_to_dprx(struct dc_link *link)
