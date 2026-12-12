@@ -5,7 +5,7 @@ struct ContentView: View {
     
     // Sauvegarde automatique du Virtual ID dans les préférences macOS
     
-
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         VStack(spacing: 16) {
             // --- HEADER ---
@@ -64,7 +64,10 @@ struct ContentView: View {
                         manager.sendBrightnessUpdate(newValue)
                     }
             }
-
+            ActionButton(title: "Open Window", icon: "arrow.up.right", color: .blue, active :  true) {
+                openWindow(id : "onboarding")
+                
+            }
             // --- FOOTER ---
             Button(action: { NSApplication.shared.terminate(nil) }) {
                 Text("Quit")
@@ -73,6 +76,8 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
+            
+            
         }
         .padding(16)
         .frame(width: 260)

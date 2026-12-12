@@ -29,6 +29,14 @@ final class OnboardingModel {
         }
         
     }
+    func canGoBack() -> Bool{
+        return currentStep.rawValue > 0
+    }
+    
+    func canGoNext() -> Bool{
+        return OnboardingStep(rawValue: currentStep.rawValue+1) != nil
+    }
+    
     func back(){
         if (currentStep.rawValue > 0){
             currentStep = OnboardingStep(rawValue:currentStep.rawValue-1)!

@@ -30,6 +30,6 @@ struct remoteDisplaySenderHelperApp: App {
             ContentView(manager: manager)
         }
         .menuBarExtraStyle(.window)
-        
+        Window("Bienvenue", id: "onboarding") { OnboardingView() }
     }
 }

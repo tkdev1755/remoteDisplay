@@ -31,12 +31,19 @@ class ThunderboltManager: ObservableObject, PowerMonitorDelegate {
     let networkUpdater = NetworkUpdater()
     
     init() {
-        @AppStorage("betterDisplayID") var virtualID: String = ""
-        NotificationManager.shared.requestAuthorization()
-        self.betterDisplayManager = BetterDisplayManager(virtualDisplayID: Int(virtualID) ?? -1, onNoVirtualID: ThunderboltManager.callForVirtualIDData)
-        self.powerMonitor = PowerMonitor(delegate: self)
         
-        self.startMonitoring()
+      
+        @AppStorage("betterDisplayID") var virtualID: String = ""
+        self.betterDisplayManager = BetterDisplayManager(virtualDisplayID: Int(virtualID) ?? -1, onNoVirtualID: ThunderboltManager.callForVirtualIDData)
+        
+        self.powerMonitor = PowerMonitor(delegate: self)
+         
+        if !(ProcessInfo.isRunningForPreview){
+            NotificationManager.shared.requestAuthorization()
+            self.startMonitoring()
+        }
+        
+
     }
     
     static func callForVirtualIDData(){
