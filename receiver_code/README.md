@@ -98,6 +98,11 @@ vblank. Two implementations, chosen by `openDisplayOutput()`:
 Options: `--output sdl|tiled|auto` (or `RD_OUTPUT`), `--pattern N` (test pattern for N seconds, no
 network: colour bars, grey ramp and a bar crossing the tile seam; works with both outputs).
 
+`--net-cpu N` / `--display-cpu N` (or `RD_NET_CPU` / `RD_DISPLAY_CPU`) choose the cores the
+network and display threads are pinned to (defaults 2 and 3). On the 27" the Thunderbolt IRQ and the
+network softirq all land on core 3, but moving the display thread to core 1 made no measurable
+difference (4 runs of 60 s: 56.1-56.7 frames displayed per second either way).
+
 `--blank` (tiled panels only) powers both tiles down and keeps the DRM master until SIGTERM; exit
 code 2 if there is no tiled panel or the power-down fails. `rd_helper` uses it for sleep: after the
 panel is turned off, the second tile re-announces itself (hotplug) and the kernel console then

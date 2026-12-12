@@ -47,8 +47,11 @@
 #define PORT 5000
 #define MAX_UDP_PAYLOAD 65000
 #define VLEN 64
-#define NET_CPU 2      // coeur dédié à la réception réseau
-#define DISPLAY_CPU 3  // coeur dédié à l'affichage
+// Coeurs par défaut ; --net-cpu / --display-cpu (ou RD_NET_CPU / RD_DISPLAY_CPU) les changent.
+// Sur l'iMac 27", l'interruption Thunderbolt et la réception réseau (softirq) tombent sur le
+// coeur 3 : le thread d'affichage (SCHED_FIFO) y partage donc le coeur avec le réseau du noyau.
+static int g_netCpu = 2;      // coeur dédié à la réception réseau
+static int g_displayCpu = 3;  // coeur dédié à l'affichage
 // Borne haute d'une frame NV12 : 5120x2880 * 1.5 -> ~21 Mio. Les 3 slots sont
 // alloués à cette taille une fois pour toutes : zéro realloc en cours de flux.
 #define MAX_FRAME_BYTES (5120 * 2880 * 3 / 2)
@@ -161,7 +164,7 @@ static void pinThread(int cpu, int rtPrio, const char* label) {
 // ---------------------------------------------------------------------------
 static void networkThread(FrameMailbox& mailbox, Stats& stats,
                           std::atomic<bool>& running) {
-    pinThread(NET_CPU, 50, "net");
+    pinThread(g_netCpu, 50, "net");
 
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (sock < 0) {
@@ -407,6 +410,8 @@ int main(int argc, char* argv[]) {
     int forcedW = 0, forcedH = 0;
     bool lateLatch = true;       // --no-latelatch pour désactiver
     bool doubleBuffer = true;    // --triple-buffer pour revenir au défaut SDL
+    if (const char* e = getenv("RD_NET_CPU")) g_netCpu = atoi(e);
+    if (const char* e = getenv("RD_DISPLAY_CPU")) g_displayCpu = atoi(e);
     int patternSeconds = 0;      // --pattern N : mire de test pendant N s, sans réseau
     bool blankMode = false;      // --blank : éteint la dalle tuilée et attend SIGTERM (veille)
     // --output sdl|tiled|auto (ou RD_OUTPUT) : auto = tuilée si la dalle est tuilée, SDL sinon.
@@ -428,6 +433,10 @@ int main(int argc, char* argv[]) {
             patternSeconds = atoi(argv[++i]);
         else if (strcmp(argv[i], "--blank") == 0)
             blankMode = true;
+        else if (strcmp(argv[i], "--net-cpu") == 0 && i + 1 < argc)
+            g_netCpu = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--display-cpu") == 0 && i + 1 < argc)
+            g_displayCpu = atoi(argv[++i]);
     }
     const bool followStream = (forcedW <= 0 || forcedH <= 0);
 
@@ -492,7 +501,7 @@ int main(int argc, char* argv[]) {
     std::thread net(networkThread, std::ref(mailbox), std::ref(stats),
                     std::ref(running));
 
-    pinThread(DISPLAY_CPU, 20, "display");
+    pinThread(g_displayCpu, 20, "display");
     DEBUG_COUT << "🚀 Receiver multithread prêt.\n";
 
     auto lastLog = std::chrono::steady_clock::now();
