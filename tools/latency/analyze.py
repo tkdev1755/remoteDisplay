@@ -5,8 +5,15 @@ Both screens display tools/latency/counter.html. In every video frame we read th
 16-bit millisecond value shown on each screen; lag = left - right (ms), where
 left is the reference screen (the Mac) and right is the iMac. Pure Python + ffmpeg.
 
+Camera drift: the framing can slide by tens of pixels during a take. The cell grid is therefore
+shifted/rescaled every --window frames (default 240, 0 = one fixed grid for the whole video). If a bar ends against
+a dark bezel and still decodes badly, give its total width in video pixels with --left-width /
+--right-width: only its offset is then searched. Leave a margin of a few pixels around each bar in
+--left / --right, and keep the vertical range inside the bar even where it is slanted.
+
   analyze.py --preview video.mov out.png        # grab a frame to pick the regions
   analyze.py video.mov --left X,Y,W,H --right X,Y,W,H [--json out.json]
+      [--window N] [--left-width PX] [--right-width PX]   # see "Camera drift" below
   analyze.py --selftest                         # synthetic video, checks the pipeline
 """
 import argparse, json, math, statistics, subprocess, sys, tempfile, os
@@ -27,12 +34,23 @@ def probe(video):
     return float(num) / float(den), s
 
 
-def read_cells(video, roi, limit=None):
+WINDOW = 240  # frames (1 s at 240 fps) between two refits of the cell grid
+
+
+def read_cells(video, roi, limit=None, window=WINDOW, bar_width=None):
     """Return per-frame cell values (NB bytes each).
 
     The camera sees the bar at an angle, so cells are not equally wide in the video. We read the
     region as one row of pixels per frame, find the real cell boundaries from the edges seen across
-    all frames (fit x_k = a + b*k + c*k^2 on the NB+1 boundaries) and sample each cell at its centre.
+    the frames (fit x_k = a + b*k + c*k^2 on the NB+1 boundaries) and sample each cell at its centre.
+
+    The framing drifts a little during a take (a few tens of pixels in 30 s, even on a tripod when
+    the phone's video stabilisation is on). The free fit is done once on the whole video (the high bits
+    hardly change in a few seconds, so a short window cannot pin the grid down); then every `window`
+    frames that grid is only shifted and slightly rescaled (within half a cell) to follow the drift.
+    window=0 keeps a single grid. `bar_width` (pixels in the video, whole bar) fixes the width of the
+    grid and fits only its offset, per window: use it when the bar ends against a dark bezel and the
+    free fit mislocks on it.
     """
     x, y, w, h = roi
     vf = f"crop={w}:{h}:{x}:{y},scale={w}:1:flags=area,format=gray"
@@ -43,31 +61,87 @@ def read_cells(video, roi, limit=None):
     rows = [data[i:i + w] for i in range(0, len(data) - w + 1, w)]
     if len(rows) < 10:
         return []
-    bounds = find_boundaries(rows, w)
     out = []
-    for r in rows:
-        cells = []
-        for k in range(NB):
-            lo, hi = bounds[k], bounds[k + 1]
-            c, half = (lo + hi) / 2, (hi - lo) * 0.25
-            a, b = max(0, int(c - half)), min(w, int(c + half) + 1)
-            seg = r[a:b] or r[int(c):int(c) + 1]
-            cells.append(sum(seg) // len(seg))
-        out.append(bytes(cells))
+    base = None if bar_width else find_boundaries(rows, w)
+    for chunk in split_windows(rows, window):
+        if bar_width:
+            bounds = fit_fixed_width(chunk, w, bar_width)
+        else:
+            bounds = refine_boundaries(chunk, w, base) if window else base
+        for r in chunk:
+            if bounds is None:  # no grid found: undecodable frame (decode() rejects it)
+                out.append(bytes(NB))
+                continue
+            cells = []
+            for k in range(NB):
+                lo, hi = bounds[k], bounds[k + 1]
+                c, half = (lo + hi) / 2, (hi - lo) * 0.25
+                a, b = max(0, int(c - half)), min(w, int(c + half) + 1)
+                seg = r[a:b] or r[int(c):int(c) + 1]
+                cells.append(sum(seg) // len(seg))
+            out.append(bytes(cells))
     return out
+
+
+def split_windows(rows, window):
+    """Cut the frames into windows of `window` frames; a short tail joins the last window."""
+    if not window or len(rows) <= window * 1.5:
+        return [rows]
+    chunks = [rows[i:i + window] for i in range(0, len(rows), window)]
+    if len(chunks[-1]) < window // 2:
+        chunks[-2] = chunks[-2] + chunks.pop()
+    return chunks
+
+
+def edge_profile(rows, w, d=3):
+    """Per-pixel horizontal edge strength summed over the frames, max-pooled by +-2 px."""
+    e = [0.0] * w
+    step = max(1, len(rows) // 400)  # a few hundred frames are plenty
+    for r in rows[::step]:
+        for xx in range(d, w - d):
+            e[xx] += abs(r[xx + d] - r[xx - d])
+    # max-pool by +-2 px so a slightly misplaced boundary still scores
+    return [max(e[max(0, i - 2):i + 3]) for i in range(w)]
+
+
+def fit_fixed_width(rows, w, bar_width):
+    """Boundaries of a bar of known width (+-6 px): only its offset is searched."""
+    ep = edge_profile(rows, w)
+    best, best_s = None, -1
+    for a in range(0, max(0, w - bar_width) + 1):
+        for width in (bar_width - 6, bar_width, bar_width + 6):
+            xs = [a + width * k / NB for k in range(NB + 1)]
+            if xs[0] < 0 or xs[-1] > w - 1:
+                continue
+            sc = sum(ep[int(round(v))] for v in xs)
+            if sc > best_s:
+                best_s, best = sc, xs
+    return best
+
+
+def refine_boundaries(rows, w, base):
+    """Follow the drift: shift (+-half a cell) and rescale (+-3 %) the grid `base` for these frames."""
+    if base is None:
+        return None
+    ep = edge_profile(rows, w)
+    cell = (base[-1] - base[0]) / NB
+    centre = (base[0] + base[-1]) / 2
+    best, best_s = base, -1
+    for si in range(-6, 7):
+        scale = 1 + 0.005 * si
+        for t in range(-int(cell / 2), int(cell / 2) + 1):
+            xs = [centre + (x - centre) * scale + t for x in base]
+            if xs[0] < 0 or xs[-1] > w - 1:
+                continue
+            sc = sum(ep[int(round(v))] for v in xs)
+            if sc > best_s:
+                best_s, best = sc, xs
+    return best
 
 
 def find_boundaries(rows, w):
     """Fit the NB+1 cell boundaries from the per-frame horizontal edge strength."""
-    m, d = len(rows), 3
-    e = [0.0] * w
-    step = max(1, m // 400)  # a few hundred frames are plenty
-    sel = rows[::step]
-    for r in sel:
-        for xx in range(d, w - d):
-            e[xx] += abs(r[xx + d] - r[xx - d])
-    # max-pool by +-2 px so a slightly misplaced boundary still scores
-    ep = [max(e[max(0, i - 2):i + 3]) for i in range(w)]
+    ep = edge_profile(rows, w)
     best, best_s = None, -1
     for a in range(0, int(0.18 * w), max(1, w // 200)):
         for rt in range(int(0.82 * w), w + 1, max(1, w // 200)):
@@ -135,9 +209,10 @@ def clean(seq, win=7, tol=24):
     return ok
 
 
-def analyze(video, left, right, outlier=300):
+def analyze(video, left, right, outlier=300, window=WINDOW, left_width=None, right_width=None):
     fps, _ = probe(video)
-    L, R = read_cells(video, left), read_cells(video, right)
+    L = read_cells(video, left, window=window, bar_width=left_width)
+    R = read_cells(video, right, window=window, bar_width=right_width)
     n = min(len(L), len(R))
     A = [decode(L[i]) for i in range(n)]
     B = [decode(R[i]) for i in range(n)]
@@ -174,9 +249,10 @@ def analyze(video, left, right, outlier=300):
     return res
 
 
-def probe_rois(video, left, right, n=24):
+def probe_rois(video, left, right, n=24, window=WINDOW, left_width=None, right_width=None):
     """Decode the first frames with both regions: tells whether the regions are well placed."""
-    L, R = read_cells(video, left, n), read_cells(video, right, n)
+    L = read_cells(video, left, n, window=window, bar_width=left_width)
+    R = read_cells(video, right, n, window=window, bar_width=right_width)
     for name, cells in (("left ", L), ("right", R)):
         vals, bad = [], 0
         for c in cells:
@@ -243,6 +319,10 @@ def main():
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--probe", action="store_true", help="decode the first frames only, to check the regions")
     ap.add_argument("--at", default="2", help="preview: timestamp in seconds")
+    ap.add_argument("--window", type=int, default=WINDOW,
+                    help="frames between two refits of the cell grid (0 = one fit per video)")
+    ap.add_argument("--left-width", type=int, help="total width in px of the left (Mac) bar, offset-only fit")
+    ap.add_argument("--right-width", type=int, help="total width in px of the right (iMac) bar, offset-only fit")
     a = ap.parse_args()
     if a.selftest:
         selftest()
@@ -258,10 +338,11 @@ def main():
     if not (a.left and a.right):
         ap.error("--left and --right regions are required (X,Y,W,H of each bar)")
     roi = lambda t: tuple(int(v) for v in t.split(","))
+    opts = dict(window=a.window, left_width=a.left_width, right_width=a.right_width)
     if a.probe:
-        probe_rois(a.video, roi(a.left), roi(a.right))
+        probe_rois(a.video, roi(a.left), roi(a.right), **opts)
         return
-    res = analyze(a.video, roi(a.left), roi(a.right))
+    res = analyze(a.video, roi(a.left), roi(a.right), **opts)
     show(res)
     if a.json:
         json.dump(res, open(a.json, "w"), indent=2)

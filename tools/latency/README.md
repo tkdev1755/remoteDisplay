@@ -53,7 +53,13 @@ of a handful of readings by eye.
 ```
 
 `--left` is the reference (Mac) bar, `--right` the iMac bar. Put the crop just around the
-18 cells, not the whole screen.
+18 cells, not the whole screen, with a few pixels of margin on each side, and keep its height
+inside the bar even where the camera sees it slanted.
+
+The framing drifts by tens of pixels during a take (turn the phone's video stabilisation off, and
+use a tripod). `analyze.py` therefore re-aligns the cell grid every `--window` frames (default 240;
+`0` = one fixed grid). If a bar ends against a dark bezel and decodes badly, add its total width in
+video pixels (`--right-width 1272`): only its offset is then searched.
 
 ## Reading the results
 
