@@ -1,0 +1,7 @@
+# The patched amdgpu.ko is built for exactly this kernel (vermagic 7.3.4+deb13-amd64, and the
+# kernel has no MODVERSIONS check, so a different version would load a mismatching module or
+# none). Pin the kernel so a newer trixie-backports upload cannot slip in. If this version
+# leaves the archive, the build fails: rebuild the module for the new version instead.
+Package: linux-image-amd64 linux-modules-amd64 linux-base-amd64 linux-image-7.3.4+deb13-amd64 linux-modules-7.3.4+deb13-amd64
+Pin: version 7.3.4-1~bpo13+1
+Pin-Priority: 1001
