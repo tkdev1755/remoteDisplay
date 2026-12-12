@@ -29,7 +29,7 @@ cmake -S . -B build -DPORTABLE=ON
 Or as a one-liner, to iterate quickly during development:
 
 ```bash
-g++ -o receiver_app receiver.cpp -lSDL2 -O3 -march=native -pthread
+g++ -o receiver_app receiver.cpp display_sdl.cpp -lSDL2 -O3 -march=native -pthread
 ```
 
 ## Running
@@ -80,3 +80,14 @@ average and max in parentheses). The log labels are in French:
 In practice this binary is not started by hand:
 [`../receiver_helper`](../receiver_helper) (the headless `rd_helper` daemon)
 supervises it — start, stop, sleep/wake, automatic restart.
+
+## Display output
+
+`receiver.cpp` does not talk to SDL: it drives a `DisplayOutput` (`display_output.h`).
+`display_sdl.cpp` is the only implementation today, the SDL2 code that used to live in `main()`,
+moved as is. The contract the late-latch pacing relies on: `render()` draws without waiting,
+`present()` blocks until the vblank.
+
+This is the seam for a tile-aware output (27" 5K iMacs expose two 2560x2880 tiles on a patched
+kernel, see `../image/kernel-patches/`): `createDisplayOutput()` is where the choice between
+outputs would be made, without touching `receiver.cpp`.

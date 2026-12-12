@@ -14,7 +14,7 @@
  * Résultat : plus de tearing (présentation calée vblank) et plus d'à-coups de
  * drain (le socket est vidé en continu, il ne se remplit plus pendant qu'on rend).
  *
- * Compile : g++ -o receiver receiver.cpp -lSDL2 -O3 -march=native -pthread
+ * Compile : g++ -o receiver receiver.cpp display_sdl.cpp -lSDL2 -O3 -march=native -pthread
  * Run     : sudo ./receiver --debug        (root ou setcap cap_sys_nice=eip)
  */
 
@@ -39,7 +39,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <SDL2/SDL.h>
+#include "display_output.h"
+#include "receiver_log.h"
 
 #define PORT 5000
 #define MAX_UDP_PAYLOAD 65000
@@ -51,9 +52,6 @@
 #define MAX_FRAME_BYTES (5120 * 2880 * 3 / 2)
 #define DRAIN_THRESHOLD (28 * 1024 * 1024)
 
-#define DEBUG_COUT      \
-    if (isDebugMode)    \
-    std::cout
 
 bool isDebugMode = false;
 
@@ -330,63 +328,10 @@ int main(int argc, char* argv[]) {
 
     std::ios_base::sync_with_stdio(false);
 
-    // Double buffering KMS : SDL attend le vblank juste après avoir posté le
-    // flip, au lieu de laisser une 3e image en file. Le défaut (triple) coûte
-    // une frame complète de latence (16,6 ms @60 Hz). À poser AVANT la fenêtre.
-    if (doubleBuffer) SDL_SetHint("SDL_VIDEO_DOUBLE_BUFFER", "1");
+    // L'affichage (SDL aujourd'hui) vit derrière DisplayOutput : voir display_output.h.
+    auto out = createDisplayOutput();
+    if (!out->open(forcedW, forcedH, followStream, doubleBuffer)) return 1;
 
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) return 1;
-
-    // Matrice de conversion YCbCr->RGB : Rec.709 (cf. sender en Display P3).
-    SDL_SetYUVConversionMode(SDL_YUV_CONVERSION_BT709);
-
-    // --- Choix du mode d'affichage : on prend la plus haute définition offerte
-    //     (ou celle forcée), puis un vrai modeset via SDL_WINDOW_FULLSCREEN. ---
-    SDL_DisplayMode targetMode;
-    SDL_zero(targetMode);
-    bool haveMode = false;
-    const int nModes = SDL_GetNumDisplayModes(0);
-    for (int m = 0; m < nModes; ++m) {
-        SDL_DisplayMode dm;
-        if (SDL_GetDisplayMode(0, m, &dm) != 0) continue;
-        if (forcedW > 0 && forcedH > 0) {
-            if (dm.w == forcedW && dm.h == forcedH &&
-                (!haveMode || dm.refresh_rate > targetMode.refresh_rate)) {
-                targetMode = dm;
-                haveMode = true;
-            }
-        } else if (!haveMode || (long long)dm.w * dm.h >
-                                    (long long)targetMode.w * targetMode.h) {
-            targetMode = dm;
-            haveMode = true;
-        }
-    }
-    if (!haveMode) {
-        if (SDL_GetDesktopDisplayMode(0, &targetMode) != 0) {
-            SDL_zero(targetMode);
-            targetMode.w = 3840;
-            targetMode.h = 2160;
-            targetMode.refresh_rate = 60;
-        }
-    }
-    int panelW = targetMode.w;
-    int panelH = targetMode.h;
-    DEBUG_COUT << "🖥️  Mode retenu : " << panelW << "x" << panelH << " @ "
-               << targetMode.refresh_rate << "Hz\n";
-
-    SDL_Window* window = SDL_CreateWindow(
-        "TBT RX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, panelW, panelH,
-        SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIDDEN);
-    if (window && haveMode) SDL_SetWindowDisplayMode(window, &targetMode);
-    if (window) SDL_ShowWindow(window);
-
-    // Renderer AVEC VSync : SDL_RenderPresent bloquera jusqu'au page-flip vblank.
-    // Possible sans à-coups uniquement parce que la réception vit dans un autre
-    // thread (elle continue de vider le socket pendant qu'on attend le vblank).
-    SDL_Renderer* renderer = SDL_CreateRenderer(
-        window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-
-    SDL_Texture* texture = nullptr;
     int texW = 0, texH = 0;
 
     // --- Pacing "late-latch" ---------------------------------------------------
@@ -398,7 +343,7 @@ int main(int argc, char* argv[]) {
     // de marge. Repose sur : RenderPresent (double buffer + vsync) revient au
     // vblank. Si ce n'est pas le cas (Present non bloquant), on désactive.
     double nominalPeriodNs =
-        1e9 / (targetMode.refresh_rate > 0 ? targetMode.refresh_rate : 60);
+        1e9 / (out->refreshHz() > 0 ? out->refreshHz() : 60);
     double periodNs = nominalPeriodNs;  // affiné par mesure
     int64_t lastFlipNs = 0;             // instant où le dernier Present est revenu
     double budgetNs = 5.0e6;            // avance sur le vblank (départ prudent)
@@ -408,51 +353,15 @@ int main(int argc, char* argv[]) {
 
     // (Re)configure la sortie quand la définition du flux change.
     auto applyStreamResolution = [&](int w, int h) {
-        if (followStream && (w != panelW || h != panelH)) {
-            SDL_DisplayMode want;
-            SDL_zero(want);
-            want.w = w;
-            want.h = h;
-            SDL_DisplayMode got;
-            if (SDL_GetClosestDisplayMode(0, &want, &got) && got.w == w &&
-                got.h == h) {
-                SDL_SetWindowFullscreen(window, 0);
-                SDL_SetWindowSize(window, got.w, got.h);
-                SDL_SetWindowDisplayMode(window, &got);
-                SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
-                DEBUG_COUT << "🔄 Recalage dalle -> " << got.w << "x" << got.h
-                           << " @ " << got.refresh_rate << "Hz\n";
-                // Le modeset casse la phase vblank : on repart de zéro.
-                nominalPeriodNs =
-                    1e9 / (got.refresh_rate > 0 ? got.refresh_rate : 60);
-                periodNs = nominalPeriodNs;
-                lastFlipNs = 0;
-                budgetNs = 5.0e6;
-                noBlockStreak = 0;
-            }
-            int ow = panelW, oh = panelH;
-            SDL_GetRendererOutputSize(renderer, &ow, &oh);
-            if (ow > 0 && oh > 0) {
-                panelW = ow;
-                panelH = oh;
-            }
-            SDL_RenderSetLogicalSize(renderer, panelW, panelH);
+        if (out->setStreamSize(w, h)) {
+            // Le modeset casse la phase vblank : on repart de zéro.
+            const double hz = out->refreshHz();
+            nominalPeriodNs = 1e9 / (hz > 0 ? hz : 60);
+            periodNs = nominalPeriodNs;
+            lastFlipNs = 0;
+            budgetNs = 5.0e6;
+            noBlockStreak = 0;
         }
-
-        const bool match = (w == panelW && h == panelH);
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, match ? "0" : "1");
-        if (match) {
-            DEBUG_COUT << "✅ Flux " << w << "x" << h
-                       << " == dalle : 1:1 plein écran.\n";
-        } else if (w <= panelW && h <= panelH) {
-            DEBUG_COUT << "ℹ️ Flux " << w << "x" << h << " < dalle : 1:1 centré.\n";
-        } else {
-            DEBUG_COUT << "⚠️ Flux " << w << "x" << h << " > dalle : réduction.\n";
-        }
-
-        if (texture) SDL_DestroyTexture(texture);
-        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_NV12,
-                                    SDL_TEXTUREACCESS_STREAMING, w, h);
         texW = w;
         texH = h;
     };
@@ -465,7 +374,6 @@ int main(int argc, char* argv[]) {
                     std::ref(running));
 
     pinThread(DISPLAY_CPU, 20, "display");
-    SDL_ShowCursor(SDL_DISABLE);
     DEBUG_COUT << "🚀 Receiver multithread prêt.\n";
 
     auto lastLog = std::chrono::steady_clock::now();
@@ -485,12 +393,7 @@ int main(int argc, char* argv[]) {
                << " | double buffer: " << (doubleBuffer ? "ON" : "OFF") << "\n";
 
     while (running) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT ||
-                (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE))
-                running = false;
-        }
+        if (!out->pollEvents()) running = false;
 
         // --- late-latch : on dort jusqu'à (prochain vblank - budget) ---
         // Projection du vblank à partir du dernier retour de Present, puis
@@ -514,21 +417,9 @@ int main(int argc, char* argv[]) {
             if (slot.w != texW || slot.h != texH)
                 applyStreamResolution(slot.w, slot.h);
 
-            if (texture) {
-                SDL_UpdateTexture(texture, nullptr, slot.data.data(), texW);
-                const bool fullCover = (texW == panelW && texH == panelH);
-                // Plein écran 1:1 : chaque pixel est réécrit, le clear est du
-                // travail GPU perdu. Bandes noires : on garde le clear.
-                if (!fullCover) SDL_RenderClear(renderer);
-                if (texW <= panelW && texH <= panelH) {
-                    SDL_Rect dst = {(panelW - texW) / 2, (panelH - texH) / 2,
-                                    texW, texH};
-                    SDL_RenderCopy(renderer, texture, nullptr, &dst);
-                } else {
-                    SDL_RenderCopy(renderer, texture, nullptr, nullptr);
-                }
+            if (out->render(slot.data.data(), texW, texH)) {
                 const int64_t tBefore = nowNs();
-                SDL_RenderPresent(renderer); // <-- bloque sur le vblank
+                out->present(); // <-- bloque sur le vblank
                 const int64_t tDone = nowNs();
                 displayedFps++;
 
@@ -580,7 +471,7 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else {
-            SDL_Delay(1); // pas de frame neuve : on rend la main brièvement
+            out->idle(); // pas de frame neuve : on rend la main brièvement
         }
 
         auto now = std::chrono::steady_clock::now();
@@ -613,9 +504,6 @@ int main(int argc, char* argv[]) {
     running = false;
     if (net.joinable()) net.join();
 
-    if (texture) SDL_DestroyTexture(texture);
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
+    out.reset();  // ferme l'affichage (après la fin du thread réseau)
     return 0;
 }

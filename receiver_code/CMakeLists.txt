@@ -21,7 +21,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED sdl2)
 find_package(Threads REQUIRED) # thread réseau + thread affichage
 
-add_executable(receiver_app receiver.cpp)
+add_executable(receiver_app receiver.cpp display_sdl.cpp)
 target_include_directories(receiver_app PRIVATE ${SDL2_INCLUDE_DIRS})
 target_link_directories(receiver_app PRIVATE ${SDL2_LIBRARY_DIRS})
 target_link_libraries(receiver_app PRIVATE ${SDL2_LIBRARIES} Threads::Threads)
