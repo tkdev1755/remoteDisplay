@@ -23,6 +23,7 @@ t_live="$(ts 's/^\[ *\([0-9.]*\)\] loop: module loaded.*/\1/p')"
 t_init="$(ts 's/^\[ *\([0-9.]*\)\] systemd\[1\]: systemd [0-9].*running in system mode.*/\1/p')"
 say "timeline: usb drive ${t_usb:-?} s | live-boot done ${t_live:-?} s | systemd starts ${t_init:-?} s (since kernel start)"
 say "grub:    product=$(sed -n 's/.*rd_product=\([^ ]*\).*/\1/p' /proc/cmdline) video=$(sed -n 's/.*\(video=[^ ]*\).*/\1/p' /proc/cmdline)"
+say "idle:    $(sed -n 's/.*\(intel_idle\.max_cstate=[^ ]*\).*/\1/p' /proc/cmdline)"
 say "journal: run=[$(ls /run/log/journal 2>/dev/null | tr '\n' ' ')] var=[$(ls -A /var/log/journal 2>/dev/null | tr '\n' ' ')] persisted-files=$(find /var/log/journal -name '*.journal*' 2>/dev/null | wc -l)"
 say "uptime:  $(cut -d' ' -f1 /proc/uptime) s since kernel start"
 

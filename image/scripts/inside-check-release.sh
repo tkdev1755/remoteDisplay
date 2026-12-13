@@ -45,5 +45,6 @@ echo "--- bootloader"
 chk "quiet kernel command line"      "strings -n 6 BOOTX64.EFI | grep -Eq 'live-media-path=/live +quiet loglevel=3'"
 chk "no serial console arguments"    "! strings -n 6 BOOTX64.EFI | grep -E 'ttyS0|show_status'"
 chk "panel parameter 4096x2304MR@60" "strings -n 6 BOOTX64.EFI | grep -q 'video=eDP-1:4096x2304MR@60'"
+chk "idle limit for iMac18,3"        "strings -n 6 BOOTX64.EFI | grep -q 'intel_idle.max_cstate=1'"
 
 if [ "$bad" -eq 0 ]; then echo "RELEASE CHECK: all checks passed"; else echo "RELEASE CHECK: $bad check(s) FAILED"; exit 1; fi

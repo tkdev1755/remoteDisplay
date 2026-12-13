@@ -114,8 +114,9 @@ docker run --rm -v "$PWD/..":/work rd-image-builder:native \
 
 `scripts/ci-smoke.sh <image>` runs that test once per simulated iMac model (SMBIOS
 product name), to check that the 4096x2304 panel parameter is only added on the 21.5" 4K
-models. It is what CI runs (`.github/workflows/image.yml`: build the dev image on a native
-amd64 runner, then the four boots, using KVM when available; the image is kept as a
+models and `intel_idle.max_cstate=1` only on the 27" `iMac18,3`. It is what CI runs
+(`.github/workflows/image.yml`: build the dev image on a native
+amd64 runner, then the five boots, using KVM when available; the image is kept as a
 7-day artifact for testing only). Hardware checks stay manual.
 
 (or run `scripts/qemu-smoke.sh` directly if QEMU is installed locally.) It boots the
@@ -169,7 +170,13 @@ must list only `state0` and `state1`. At equal load the cost was about +2 °C on
 
 To experiment without rebooting, write `1` (or `0` to restore) to
 `/sys/devices/system/cpu/cpu*/cpuidle/state{2..6}/disable`; it is lost at the next boot.
-This is not part of the image yet: it depends on the file on the stick.
+
+The image now adds `intel_idle.max_cstate=1` itself when the SMBIOS product is `iMac18,3`
+(`scripts/pack.sh`), so the file on the stick is no longer needed on that model. The
+parameter comes before `rd-extra.cfg` on the kernel command line, so a different value set
+there is applied after it. `rd-doctor` prints an `idle:` line with the parameter, and
+`scripts/ci-smoke.sh` boots a simulated `iMac18,3` and checks it. Other models are
+untouched: this unit is the only one seen failing.
 
 ## Known unknowns
 

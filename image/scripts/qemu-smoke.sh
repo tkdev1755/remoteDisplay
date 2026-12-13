@@ -11,8 +11,9 @@
 set -euo pipefail
 
 img="${1:?usage: qemu-smoke.sh <image> [timeout]}"
-# SMOKE_PRODUCT fakes the SMBIOS model name; SMOKE_EXPECT_VIDEO=yes|no checks the 4096x2304 parameter.
-PRODUCT="${SMOKE_PRODUCT:-iMac18,2}"; EXPECT_VIDEO="${SMOKE_EXPECT_VIDEO:-yes}"
+# SMOKE_PRODUCT fakes the SMBIOS model name; SMOKE_EXPECT_VIDEO=yes|no checks the 4096x2304 parameter;
+# SMOKE_EXPECT_IDLE=yes|no checks intel_idle.max_cstate=1 (expected on the 27" iMac18,3 only).
+PRODUCT="${SMOKE_PRODUCT:-iMac18,2}"; EXPECT_VIDEO="${SMOKE_EXPECT_VIDEO:-yes}"; EXPECT_IDLE="${SMOKE_EXPECT_IDLE:-no}"
 timeout_s="${2:-420}"
 
 command -v qemu-system-x86_64 >/dev/null || { echo "qemu not found (brew install qemu)"; exit 1; }
@@ -70,6 +71,11 @@ if [ "$EXPECT_VIDEO" = yes ]; then
     check "  panel mode parameter for $PRODUCT" "RD-DOCTOR grub:.*product=$PRODUCT video=video=eDP-1:4096x2304MR@60"
 else
     check "  no panel parameter for $PRODUCT"   "RD-DOCTOR grub:.*product=$PRODUCT video=[[:cntrl:]]*\$"
+fi
+if [ "$EXPECT_IDLE" = yes ]; then
+    check "  idle state limit for $PRODUCT"    "RD-DOCTOR idle: +intel_idle.max_cstate=1"
+else
+    check "  no idle state limit for $PRODUCT"  "RD-DOCTOR idle:[[:space:]]*\$"
 fi
 check "  receiver binary present"          "RD-DOCTOR ok    receiver binary present"
 check "  no failed units"                  "RD-DOCTOR ok    no failed units"

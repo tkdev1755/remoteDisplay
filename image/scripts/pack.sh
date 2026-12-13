@@ -59,6 +59,11 @@ fi
 # from SMBIOS, and `rd-extra.cfg` on the stick can set `rd_video` or `rd_extra` without rewriting the image.
 # Syntax is <w>x<h>[M][R][@<hz>]: `R` (reduced blanking) must come BEFORE `@`, otherwise the kernel ignores
 # it and uses the full CVT timing (813 MHz pixel clock, more than the eDP link carries -> corrupt picture).
+# CPU idle states: on the 27" 5K iMac (iMac18,3) the CPU raised a fatal machine check (MCE, bank 3,
+# status be00000000800400) under the 5K stream with deep C-states allowed, and ran 2 h 40 min
+# without one with only POLL and C1 (intel_idle.max_cstate=1). Only this model, because it is the
+# only one observed; see "Known issue" in image/README.md. It comes before $rd_extra, so a value
+# in rd-extra.cfg on the stick is applied after it.
 cat > "$WORK/grub.cfg" <<EOF
 set timeout=0
 set default=0
@@ -68,11 +73,15 @@ set rd_video=""
 if [ "\$rd_product" = "iMac18,2" -o "\$rd_product" = "iMac19,2" ]; then
     set rd_video="video=eDP-1:4096x2304MR@60"
 fi
+set rd_idle=""
+if [ "\$rd_product" = "iMac18,3" ]; then
+    set rd_idle="intel_idle.max_cstate=1"
+fi
 set rd_extra=""
 menuentry "remoteDisplay" {
     search --no-floppy --label RDISPLAY --set=root
     if [ -f (\$root)/rd-extra.cfg ]; then source (\$root)/rd-extra.cfg; fi
-    linux /vmlinuz $cmdline rd_product="\$rd_product" \$rd_video \$rd_extra
+    linux /vmlinuz $cmdline rd_product="\$rd_product" \$rd_video \$rd_idle \$rd_extra
     initrd /initrd.img
 }
 EOF
