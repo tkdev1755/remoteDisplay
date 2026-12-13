@@ -128,6 +128,49 @@ release image (`/usr/local/sbin/rd-doctor`) and will become the support tool.
 This validates firmware → GRUB → kernel → live-boot → systemd, not the GPU or the
 Thunderbolt link: those need the real hardware.
 
+## Known issue: freezes on the 27" 5K iMac (iMac18,3)
+
+Seen on one second-hand unit (i5-7500, microcode 0xf8) while streaming 5K at about
+10.6 Gbit/s: the picture freezes, then the machine resets by itself and comes back on the
+stick about a minute later. After the reboot, `dmesg` holds the record the CPU left behind:
+
+```
+mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 3: be00000000800400
+mce: [Hardware Error]: TSC 0 ADDR ffffffff8d17200e MISC ffffffff8d17200e
+mce: [Hardware Error]: PROCESSOR 0:906e9 TIME ... SOCKET 0 APIC 6 microcode f8
+```
+
+The status value was identical on every crash (four or more, on CPU 3 and on CPU 0). The
+first two crashes happened before the first 7.3 image existed, so they ran a 6.12 kernel
+(inferred from the build dates, not read from a log); the later ones ran 7.3.4. The newer
+kernel and the patched `amdgpu` therefore do not look like the cause. The flags (UC and
+PCC) mean the CPU context is corrupt, which is fatal.
+
+What was measured (two runs, not replicated, so this is evidence and not a proof):
+
+| CPU idle states allowed | Stream | Result |
+|---|---|---|
+| all (`POLL`, `C1`, `C1E`, `C3`, `C6`, `C7s`, `C8`) | 10.6 Gbit/s | froze after about 15 minutes |
+| `POLL` and `C1` only | 10.6 Gbit/s | 2 h 40 min without a crash |
+
+The 21.5" iMac, which carries a lighter stream (about 6–7 Gbit/s), never showed it. Whether
+the cause is this particular unit, the load, or the C-state exits is not established.
+
+**Workaround** (`intel_idle.max_cstate=1`): create `rd-extra.cfg` at the root of the
+`RDISPLAY` partition of the stick. GRUB sources it before booting (see `scripts/pack.sh`):
+
+```
+set rd_extra="intel_idle.max_cstate=1"
+```
+
+Check after a boot with `cat /proc/cmdline`, and `ls /sys/devices/system/cpu/cpu0/cpuidle/`
+must list only `state0` and `state1`. At equal load the cost was about +2 °C on the package
+(72 °C against 70 °C on average); power draw was not measured.
+
+To experiment without rebooting, write `1` (or `0` to restore) to
+`/sys/devices/system/cpu/cpu*/cpuidle/state{2..6}/disable`; it is lost at the next boot.
+This is not part of the image yet: it depends on the file on the stick.
+
 ## Known unknowns
 
 - The QEMU smoke test cannot exercise the GPU (Mesa/LLVM stack), `thunderbolt0`, or
