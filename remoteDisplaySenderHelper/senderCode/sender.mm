@@ -439,12 +439,17 @@ static dispatch_queue_t captureQueue() {
 //   --display : cible un écran précis (ex. l'écran virtuel BetterDisplay).
 //   --width/--height : force la résolution de capture (à éviter, casse le 1:1).
 //   --keepalive-ms : renvoi de la dernière image si rien de neuf (déf. 16).
-//   --stats : affiche chaque seconde des mesures d'envoi/latence sur stderr.
+//   --stats : affiche chaque seconde des mesures d'envoi/latence sur stderr
+//             (ou RD_STATS=1 dans l'environnement).
 int main(int argc, char **argv) {
   int forcedDisplayID = -1;
   int forcedWidth = 0, forcedHeight = 0;
   int keepAliveMs = 16;
   bool showStats = false;
+  // L'application hôte lance le sender sans argument : l'environnement (par exemple dans le
+  // schéma Xcode) permet d'activer les statistiques sans toucher au code Swift.
+  if (const char *e = getenv("RD_STATS"))
+    showStats = atoi(e) > 0;
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--display") == 0 && i + 1 < argc)
       forcedDisplayID = atoi(argv[++i]);
