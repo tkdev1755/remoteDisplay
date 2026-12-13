@@ -48,16 +48,27 @@ mode; without it, the receiver automatically follows the stream's resolution).
 
 | Flag | Effect |
 |---|---|
-| *(default)* | KMS double buffering + late-latching (see below) |
+| *(default)* | KMS double buffering + late-latching (see below), except on a 5K panel (width ≥ 5000 px): late-latch is off there |
 | `--no-latelatch` | disables late-latch pacing (back to "present as soon as ready") |
+| `--latelatch` | turns late-latch on even on a 5K panel |
 | `--triple-buffer` | back to SDL's default triple buffering (+1 frame of latency) |
+| `--vstats` (or `RD_VSTATS=1`) | one `[VS]` line per second: source frames fresh/duplicate, displayed fresh/duplicate, vsyncs without a new image, dropped frames |
 
 - **Double buffering**: `SDL_VIDEO_DOUBLE_BUFFER=1` — SDL waits for the vblank
   right after posting the flip, instead of leaving a third frame in the queue.
 - **Late-latching**: the display thread sleeps until *(next vblank − budget)*,
   then takes the freshest frame, renders it and presents it just in time. The
   budget (render time + margin) adjusts itself; if `RenderPresent` does not block
-  on the vblank, the mechanism disables itself (logged with `⚠️`).
+  on the vblank, the mechanism disables itself (logged with `⚠️`). It is off by
+  default on a 5K panel: on the 27" 5K iMac the panel (~59.98 Hz) and the Mac's virtual
+  display (60.00 Hz) drift against each other with a ~55 s period, and with late-latch the
+  frame arrival then keeps crossing the latch point, giving about 4.9 hitches per second
+  (a repeated image plus a dropped one) instead of 0.56 without it, for about 7 ms more
+  latency (23.4 → 30.8 ms receiver-side; two runs of 71 s with `--vstats`, one per setting).
+  On the 21.5" 4K iMac (tiled output too, 4096x2304 at 59.9565 Hz) the same two runs showed
+  no harm from late-latch: 0.40 hitches per second with a regular source, against 0.57 without
+  it, and 7.7 ms less latency (19.7 against 27.4 ms), so it stays on there. One machine and
+  one pair of runs each, with slightly different source regularity between the two runs.
 - **`MSG_WAITFORONE`** on `recvmmsg`: without it, the end of a frame stayed
   stuck in the socket until the next frame arrived.
 

@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +53,10 @@
 // coeur 3 : le thread d'affichage (SCHED_FIFO) y partage donc le coeur avec le réseau du noyau.
 static int g_netCpu = 2;      // coeur dédié à la réception réseau
 static int g_displayCpu = 3;  // coeur dédié à l'affichage
+// --vstats (ou RD_VSTATS=1) : une ligne [VS] par seconde qui sépare ce que la source a produit de ce
+// que l'écran a reçu (images neuves ou doublons, vsyncs sans image neuve, images écartées). Un
+// échantillonnage de hachage détecte les doublons (keepalive) : léger, mais seulement si activé.
+static bool g_vstats = false;
 // Borne haute d'une frame NV12 : 5120x2880 * 1.5 -> ~21 Mio. Les 3 slots sont
 // alloués à cette taille une fois pour toutes : zéro realloc en cours de flux.
 #define MAX_FRAME_BYTES (5120 * 2880 * 3 / 2)
@@ -87,6 +92,7 @@ public:
         uint32_t frameId = 0;
         int64_t tFirstNs = 0;   // arrivée du 1er chunk de la frame (mesure de latence)
         int64_t tPublishNs = 0; // frame complète, publiée par le thread réseau
+        bool dup = false;       // identique à la précédente (keepalive) ; --vstats seulement
     };
 
     FrameMailbox() {
@@ -96,8 +102,15 @@ public:
     // --- côté producteur (thread réseau) ---
     Slot& writeSlot() { return slots_[write_]; }
 
-    void publish(int w, int h, uint32_t id, int64_t tFirstNs, int64_t tPublishNs) {
+    void publish(int w, int h, uint32_t id, int64_t tFirstNs, int64_t tPublishNs,
+                 bool dup = false) {
         std::lock_guard<std::mutex> lk(mtx_);
+        // La frame prête n'a pas été prise par l'affichage : celle-ci la remplace (elle est écartée).
+        if (fresh_) {
+            ++superseded_;
+            if (!slots_[ready_].dup) ++supersededReal_;
+        }
+        slots_[write_].dup = dup;
         slots_[write_].w = w;
         slots_[write_].h = h;
         slots_[write_].frameId = id;
@@ -118,11 +131,20 @@ public:
     }
     Slot& readSlot() { return slots_[read_]; }
 
+    // Frames écartées depuis le dernier appel : toutes, et celles qui n'étaient pas des doublons.
+    void takeSuperseded(uint32_t& all, uint32_t& real) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        all = superseded_;
+        real = supersededReal_;
+        superseded_ = supersededReal_ = 0;
+    }
+
 private:
     std::array<Slot, 3> slots_;
     std::mutex mtx_;
     int write_ = 0, ready_ = 1, read_ = 2; // toujours une permutation de {0,1,2}
     bool fresh_ = false;
+    uint32_t superseded_ = 0, supersededReal_ = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -133,7 +155,25 @@ struct Stats {
     std::atomic<uint32_t> drainEvents{0};
     std::atomic<uint32_t> lostFrames{0};
     std::atomic<uint32_t> maxQueueBytes{0};
+    std::atomic<uint32_t> freshPublished{0}; // --vstats : frames publiées qui n'étaient pas des doublons
+    std::atomic<uint32_t> dupPublished{0};   // --vstats : frames publiées identiques à la précédente
 };
+
+// Empreinte d'environ 8000 mots de 8 octets répartis sur toute la frame : sert seulement à repérer
+// qu'une frame est identique à la précédente (keepalive). Peu coûteuse ; pas un hachage complet.
+static uint64_t sampledHash(const uint8_t* p, size_t size) {
+    const size_t samples = 8192;
+    size_t stride = (size / samples) & ~(size_t)7;
+    if (stride < 8) stride = 8;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t off = 0; off + 8 <= size; off += stride) {
+        uint64_t v;
+        memcpy(&v, p + off, 8);
+        h = (h ^ v) * 1099511628211ULL;
+        h ^= h >> 29;
+    }
+    return h;
+}
 
 // ---------------------------------------------------------------------------
 // Épingle le thread courant sur un coeur + priorité temps réel SCHED_FIFO
@@ -300,7 +340,16 @@ static void networkThread(FrameMailbox& mailbox, Stats& stats,
 
             // Frame complète -> on la publie (bascule de slot) et on passe à la suite
             if (expected > 0 && chunks >= expected) {
-                mailbox.publish(curW, curH, curId, curFirstNs, nowNs());
+                bool dup = false;
+                if (g_vstats) {
+                    static uint64_t lastHash = 0;
+                    const size_t sz = std::min((size_t)curW * curH * 3 / 2, wb.size());
+                    const uint64_t hsh = sampledHash(wb.data(), sz);
+                    dup = (lastHash != 0 && hsh == lastHash);
+                    lastHash = hsh;
+                    (dup ? stats.dupPublished : stats.freshPublished).fetch_add(1);
+                }
+                mailbox.publish(curW, curH, curId, curFirstNs, nowNs(), dup);
                 stats.producedFrames.fetch_add(1);
                 published = true;
             }
@@ -408,11 +457,21 @@ static int runPattern(DisplayOutput& out, int seconds) {
 // ---------------------------------------------------------------------------
 int main(int argc, char* argv[]) {
     int forcedW = 0, forcedH = 0;
-    bool lateLatch = true;       // --no-latelatch pour désactiver
+    // Late-latch : actif par défaut (--no-latelatch pour le couper). Il est coupé par défaut sur une
+    // dalle 5K (largeur >= 5000 px ; --latelatch pour le remettre) : sur l'iMac 27", l'horloge de la
+    // dalle (~59,98 Hz) et celle de l'écran virtuel du Mac (60,00 Hz) battent toutes les ~55 s, et le
+    // late-latch produit alors ~4,9 accrocs/s (une image répétée + une jetée) contre ~0,6 sans lui,
+    // pour ~7 ms de latence en plus (mesuré avec --vstats, 71 s par réglage). Sur le 21,5" 4K
+    // (4096x2304, sortie tuilée aussi) la même mesure n'a montré aucun effet nuisible du late-latch
+    // (0,4 accroc/s avec une source régulière, contre 0,57 sans) : il y reste actif, pour ~7,7 ms de
+    // latence en moins.
+    bool lateLatch = true;
+    bool forceLateLatch = false; // --latelatch
     bool doubleBuffer = true;    // --triple-buffer pour revenir au défaut SDL
     if (const char* e = getenv("RD_NET_CPU")) g_netCpu = atoi(e);
     if (const char* e = getenv("RD_DISPLAY_CPU")) g_displayCpu = atoi(e);
-    int patternSeconds = 0;      // --pattern N : mire de test pendant N s, sans réseau
+    if (const char* e = getenv("RD_VSTATS")) g_vstats = atoi(e) > 0;
+    int patternSeconds = 0;     // --pattern N : mire de test pendant N s, sans réseau
     bool blankMode = false;      // --blank : éteint la dalle tuilée et attend SIGTERM (veille)
     // --output sdl|tiled|auto (ou RD_OUTPUT) : auto = tuilée si la dalle est tuilée, SDL sinon.
     OutputKind outputKind = parseOutputKind(getenv("RD_OUTPUT"));
@@ -425,6 +484,8 @@ int main(int argc, char* argv[]) {
             forcedH = atoi(argv[++i]);
         else if (strcmp(argv[i], "--no-latelatch") == 0)
             lateLatch = false;
+        else if (strcmp(argv[i], "--latelatch") == 0)
+            forceLateLatch = true;
         else if (strcmp(argv[i], "--triple-buffer") == 0)
             doubleBuffer = false;
         else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)
@@ -433,6 +494,8 @@ int main(int argc, char* argv[]) {
             patternSeconds = atoi(argv[++i]);
         else if (strcmp(argv[i], "--blank") == 0)
             blankMode = true;
+        else if (strcmp(argv[i], "--vstats") == 0)
+            g_vstats = true;
         else if (strcmp(argv[i], "--net-cpu") == 0 && i + 1 < argc)
             g_netCpu = atoi(argv[++i]);
         else if (strcmp(argv[i], "--display-cpu") == 0 && i + 1 < argc)
@@ -455,6 +518,12 @@ int main(int argc, char* argv[]) {
     // display_output.h. Ici on ne sait pas lequel on a.
     auto out = openDisplayOutput(outputKind, forcedW, forcedH, followStream, doubleBuffer);
     if (!out) return 1;
+    {
+        int panelW = 0, panelH = 0;
+        out->panelSize(panelW, panelH);
+        if (forceLateLatch) lateLatch = true;
+        else if (panelW >= 5000) lateLatch = false;
+    }
     // Après l'ouverture : SDL_Init a posé son propre gestionnaire, on reprend la main.
     signal(SIGTERM, onSignal);
     signal(SIGINT, onSignal);
@@ -506,6 +575,8 @@ int main(int argc, char* argv[]) {
 
     auto lastLog = std::chrono::steady_clock::now();
     uint32_t displayedFps = 0;
+    // --vstats : issue de chaque présentation (voir la ligne [VS])
+    uint32_t vsShownNew = 0, vsShownDup = 0, vsStale = 0, vsHitches = 0, vsMaxGap = 0;
 
     // Accumulateur de mesures de latence (moyenne + max sur 1 s, en ms).
     struct Acc {
@@ -566,6 +637,19 @@ int main(int argc, char* argv[]) {
                         interval < 1.15 * nominalPeriodNs)
                         periodNs = 0.98 * periodNs + 0.02 * interval;
                 }
+                if (g_vstats) {
+                    // Combien de vsyncs depuis la présentation précédente : 1 = régulier ; 2 ou plus =
+                    // l'écran a gardé l'image précédente (vsyncs sans image neuve).
+                    (slot.dup ? vsShownDup : vsShownNew)++;
+                    if (lastFlipNs != 0) {
+                        const long p = std::lround((double)(tDone - lastFlipNs) / periodNs);
+                        if (p >= 2) {
+                            vsStale += (uint32_t)(p - 1);
+                            ++vsHitches;
+                            if ((uint32_t)p > vsMaxGap) vsMaxGap = (uint32_t)p;
+                        }
+                    }
+                }
                 lastFlipNs = tDone;
                 waited = false;
 
@@ -621,6 +705,20 @@ int main(int argc, char* argv[]) {
                          aRender.avg(), aRender.mx, aPresent.avg(), aPresent.mx,
                          aTotal.avg(), aTotal.mx, budgetNs / 1e6);
                 DEBUG_COUT << buf << "\n";
+            }
+            if (g_vstats) {
+                uint32_t supAll = 0, supReal = 0;
+                mailbox.takeSuperseded(supAll, supReal);
+                char vb[256];
+                snprintf(vb, sizeof(vb),
+                         "[VS] source: neuves %u doublons %u | affichées: neuves %u doublons %u | "
+                         "vsyncs sans image neuve %u (accrocs %u, max %u périodes) | "
+                         "écartées: neuves %u doublons %u",
+                         stats.freshPublished.exchange(0), stats.dupPublished.exchange(0),
+                         vsShownNew, vsShownDup, vsStale, vsHitches, vsMaxGap, supReal,
+                         supAll - supReal);
+                DEBUG_COUT << vb << "\n";
+                vsShownNew = vsShownDup = vsStale = vsHitches = vsMaxGap = 0;
             }
             aWire.reset(); aMailbox.reset(); aRender.reset();
             aPresent.reset(); aTotal.reset();
