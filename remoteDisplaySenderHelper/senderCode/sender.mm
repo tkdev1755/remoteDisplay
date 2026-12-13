@@ -245,6 +245,11 @@ private:
   // callback, lu/remis à zéro par le thread d'envoi
   std::atomic<uint64_t> ageSumUs{0}, ageMaxUs{0}, ageN{0};
 
+  // callbacks ScreenCaptureKit par statut (complète / idle / autre) et plus grand écart entre
+  // deux callbacks (µs) : sert à savoir si les creux viennent de la capture ou du contenu
+  std::atomic<uint64_t> cbComplete{0}, cbIdle{0}, cbOther{0}, cbGapMaxUs{0};
+  std::atomic<int64_t> cbLastNs{0};
+
   std::vector<uint8_t> staging; // seulement si le stride n'est pas "serré"
   bool warnedStride = false;
 
@@ -349,12 +354,17 @@ private:
         fprintf(stderr,
                 "[TX] envoyées %llu | écrasées %llu | keepalive %llu | "
                 "capture->callback %.1f(%.1f) ms | envoi %.1f(%.1f) ms | "
-                "ENOBUFS %llu\n",
+                "ENOBUFS %llu | cb complètes %llu idle %llu autres %llu "
+                "écart max %.1f ms\n",
                 (unsigned long long)framesSent,
                 (unsigned long long)slot.takeDropped(),
                 (unsigned long long)keepalives, ageAvg, ageMax,
                 framesSent ? sendSumMs / framesSent : 0.0, sendMaxMs,
-                (unsigned long long)net.enobufsRetries);
+                (unsigned long long)net.enobufsRetries,
+                (unsigned long long)cbComplete.exchange(0),
+                (unsigned long long)cbIdle.exchange(0),
+                (unsigned long long)cbOther.exchange(0),
+                cbGapMaxUs.exchange(0) / 1000.0);
         framesSent = keepalives = 0;
         sendSumMs = sendMaxMs = 0;
         net.enobufsRetries = 0;
@@ -378,6 +388,34 @@ public:
     slot.stop();
     if (th.joinable())
       th.join();
+  }
+
+  // Appelé pour chaque callback d'écran (même "idle") : statistiques seulement.
+  void noteCallback(CMSampleBufferRef sb) {
+    if (!showStats)
+      return;
+    const int64_t now = (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const int64_t last = cbLastNs.exchange(now, std::memory_order_relaxed);
+    if (last) {
+      const uint64_t gapUs = (uint64_t)((now - last) / 1000);
+      if (gapUs > cbGapMaxUs.load(std::memory_order_relaxed))
+        cbGapMaxUs.store(gapUs, std::memory_order_relaxed);
+    }
+    int status = -1;
+    CFArrayRef att = CMSampleBufferGetSampleAttachmentsArray(sb, false);
+    if (att && CFArrayGetCount(att) > 0) {
+      CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex(att, 0);
+      CFNumberRef n = (CFNumberRef)CFDictionaryGetValue(
+          d, (__bridge CFStringRef)SCStreamFrameInfoStatus);
+      if (n)
+        CFNumberGetValue(n, kCFNumberIntType, &status);
+    }
+    if (status == SCFrameStatusComplete)
+      cbComplete.fetch_add(1, std::memory_order_relaxed);
+    else if (status == SCFrameStatusIdle)
+      cbIdle.fetch_add(1, std::memory_order_relaxed);
+    else
+      cbOther.fetch_add(1, std::memory_order_relaxed);
   }
 
   // Appelé par le callback ScreenCaptureKit : retour immédiat, aucun travail lourd.
@@ -411,6 +449,7 @@ public:
                    ofType:(SCStreamOutputType)type {
   if (type != SCStreamOutputTypeScreen || !self.pump)
     return;
+  self.pump->noteCallback(sampleBuffer);
   // Les frames "idle" n'ont pas d'image : rien à envoyer.
   if (!CMSampleBufferGetImageBuffer(sampleBuffer))
     return;
